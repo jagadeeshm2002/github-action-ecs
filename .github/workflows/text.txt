@@ -1,0 +1,174 @@
+name: Deploy Chess Backend to ECS (Dev)
+
+on:
+  push:
+    branches:
+      - dev
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Git branch to deploy"
+        required: false
+        default: "dev"
+
+env:
+  AWS_REGION: ap-south-1
+  ECR_REPOSITORY_NAME: chessbrigade
+  ECS_CLUSTER_NAME: chessbrigade
+  ECS_SERVICE_NAME: chess-backend-dev-api-service-6hs03tqc
+  IMAGE_TAG: ${{ github.sha }}
+  CONTAINER_PORT: 3000
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: dev
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.branch || github.ref }}
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Create ECR repository if not exists
+        run: |
+          aws ecr describe-repositories \
+            --repository-names $ECR_REPOSITORY_NAME \
+            --region $AWS_REGION || \
+          aws ecr create-repository \
+            --repository-name $ECR_REPOSITORY_NAME \
+            --region $AWS_REGION
+
+      - name: Build, tag, and push Docker image
+        id: build-image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY_NAME:$IMAGE_TAG .
+          docker tag $ECR_REGISTRY/$ECR_REPOSITORY_NAME:$IMAGE_TAG $ECR_REGISTRY/$ECR_REPOSITORY_NAME:latest
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY_NAME:$IMAGE_TAG
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY_NAME:latest
+          echo "image=$ECR_REGISTRY/$ECR_REPOSITORY_NAME:$IMAGE_TAG" >> $GITHUB_OUTPUT
+
+      - name: Get current ECS task definition
+        id: current-task-def
+        run: |
+          TASK_DEF_NAME="${ECS_SERVICE_NAME}"
+          aws ecs describe-task-definition \
+            --task-definition $TASK_DEF_NAME \
+            --query taskDefinition > current-task-definition.json
+
+      - name: Create new task definition with updated image & env vars
+        run: |
+          jq --arg IMAGE "${{ steps.build-image.outputs.image }}" \
+             --arg DB_HOST "${{ secrets.DB_HOST }}" \
+             --arg DB_PORT "${{ secrets.DB_PORT }}" \
+             --arg DB_NAME "${{ secrets.DB_NAME }}" \
+             --arg DB_USER "${{ secrets.DB_USER }}" \
+             --arg DB_PASSWORD "${{ secrets.DB_PASSWORD }}" \
+             --arg PORT "$CONTAINER_PORT" \
+             --arg AWS_BUCKET_NAME "${{ secrets.AWS_BUCKET_NAME }}" \
+             --arg AWS_REGION "$AWS_REGION" \
+             --arg AWS_ACCESS_KEY_ID "${{ secrets.AWS_ACCESS_KEY_ID }}" \
+             --arg AWS_SECRET_ACCESS_KEY "${{ secrets.AWS_SECRET_ACCESS_KEY }}" \
+             --arg JWT_SECRET "${{ secrets.JWT_SECRET }}" \
+             --arg PAYU_CLIENT_ID "${{ secrets.PAYU_CLIENT_ID }}" \
+             --arg PAYU_CLIENT_SECRET "${{ secrets.PAYU_CLIENT_SECRET }}" \
+             --arg PAYU_KEY "${{ secrets.PAYU_KEY }}" \
+             --arg PAYU_SALT "${{ secrets.PAYU_SALT }}" \
+             --arg PAYU_PAYMENT_URL "${{ secrets.PAYU_PAYMENT_URL }}" \
+             --arg BACKEND_URL "${{ secrets.BACKEND_URL }}" \
+             --arg MSG91_AUTH_KEY "${{ secrets.MSG91_AUTH_KEY }}" \
+             --arg MSG91_SENDER_ID "${{ secrets.MSG91_SENDER_ID }}" \
+             --arg OTP_TEMPLATE_ID "${{ secrets.OTP_TEMPLATE_ID }}" \
+             --arg TOURNAMENT_WITHDRAWAL_TEMPLATE_ID "${{ secrets.TOURNAMENT_WITHDRAWAL_TEMPLATE_ID }}" \
+             --arg PAYMENT_CONFIRMATION_TEMPLATE_ID "${{ secrets.PAYMENT_CONFIRMATION_TEMPLATE_ID }}" \
+             --arg TOURNAMENT_REGISTRATION_TEMPLATE_ID "${{ secrets.TOURNAMENT_REGISTRATION_TEMPLATE_ID }}" \
+             --arg PAIRING_NOTIFICATION_TEMPLATE_ID "${{ secrets.PAIRING_NOTIFICATION_TEMPLATE_ID }}" \
+             --arg EMAIL_PORT "${{ secrets.EMAIL_PORT }}" \
+             --arg EMAIL_SECURE "${{ secrets.EMAIL_SECURE }}" \
+             --arg EMAIL_USER "${{ secrets.EMAIL_USER }}" \
+             --arg EMAIL_PASS "${{ secrets.EMAIL_PASS }}" \
+             --arg EMAIL_FROM "${{ secrets.EMAIL_FROM }}" \
+             --arg EMAIL "${{ secrets.EMAIL }}" \
+             --arg NODE_ENV "${{ secrets.NODE_ENV }}" \
+          '. | .containerDefinitions[0].image = $IMAGE | .cpu ="256" | .memory = "512" | .requiresCompatibilities = ["FARGATE"] | .networkMode = "awsvpc" |
+          .containerDefinitions[0].environment = [
+              {name: "DB_HOST", value: $DB_HOST},
+              {name: "DB_PORT", value: $DB_PORT},
+              {name: "DB_NAME", value: $DB_NAME},
+              {name: "DB_USER", value: $DB_USER},
+              {name: "DB_PASSWORD", value: $DB_PASSWORD},
+              {name: "PORT", value: $PORT},
+              {name: "AWS_BUCKET_NAME", value: $AWS_BUCKET_NAME},
+              {name: "AWS_ACCESS_REGION", value: $AWS_REGION},
+              {name: "AWS_ACCESS_KEY_ID", value: $AWS_ACCESS_KEY_ID},
+              {name: "AWS_SECRET_ACCESS_KEY", value: $AWS_SECRET_ACCESS_KEY},
+              {name: "JWT_SECRET", value: $JWT_SECRET},
+              {name: "FRONTEND_URL", value: "https://chess-ui.mathiarasan.com"},
+              {name: "PAYU_CLIENT_ID", value: $PAYU_CLIENT_ID},
+              {name: "PAYU_CLIENT_SECRET", value: $PAYU_CLIENT_SECRET},
+              {name: "PAYU_KEY", value: $PAYU_KEY},
+              {name: "PAYU_SALT", value: $PAYU_SALT},
+              {name: "PAYU_PAYMENT_URL", value: $PAYU_PAYMENT_URL},
+              {name: "BACKEND_URL", value: $BACKEND_URL},
+              {name: "MSG91_AUTH_KEY", value: $MSG91_AUTH_KEY},
+              {name: "MSG91_SENDER_ID", value: $MSG91_SENDER_ID},
+              {name: "OTP_TEMPLATE_ID", value: $OTP_TEMPLATE_ID},
+              {name: "TOURNAMENT_WITHDRAWAL_TEMPLATE_ID", value: $TOURNAMENT_WITHDRAWAL_TEMPLATE_ID},
+              {name: "PAYMENT_CONFIRMATION_TEMPLATE_ID", value: $PAYMENT_CONFIRMATION_TEMPLATE_ID},
+              {name: "TOURNAMENT_REGISTRATION_TEMPLATE_ID", value: $TOURNAMENT_REGISTRATION_TEMPLATE_ID},
+              {name: "PAIRING_NOTIFICATION_TEMPLATE_ID", value: $PAIRING_NOTIFICATION_TEMPLATE_ID},
+              {name: "EMAIL_PORT", value: $EMAIL_PORT},
+              {name: "EMAIL_SECURE", value: $EMAIL_SECURE},
+              {name: "EMAIL_USER", value: $EMAIL_USER},
+              {name: "EMAIL_PASS", value: $EMAIL_PASS},
+              {name: "EMAIL_FROM", value: $EMAIL_FROM},
+              {name: "EMAIL", value: $EMAIL},
+              {name: "NODE_ENV", value: $NODE_ENV}
+            ] |
+            del(.taskDefinitionArn) |
+            del(.revision) |
+            del(.status) |
+            del(.requiresAttributes) |
+            del(.compatibilities) |
+            del(.registeredAt) |
+            del(.registeredBy)' \
+          current-task-definition.json > new-task-definition.json
+
+      - name: Register new ECS task definition
+        id: register-task-def
+        run: |
+          NEW_TASK_DEF_ARN=$(aws ecs register-task-definition \
+            --region $AWS_REGION \
+            --cli-input-json file://new-task-definition.json \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+          echo "task-definition-arn=$NEW_TASK_DEF_ARN" >> $GITHUB_OUTPUT
+
+      - name: Update ECS service to use new task definition
+        run: |
+          aws ecs update-service \
+            --cluster $ECS_CLUSTER_NAME \
+            --service $ECS_SERVICE_NAME \
+            --task-definition ${{ steps.register-task-def.outputs.task-definition-arn }} \
+            --region $AWS_REGION
+
+      - name: Wait for ECS service to stabilize
+        run: |
+          aws ecs wait services-stable \
+            --cluster $ECS_CLUSTER_NAME \
+            --services $ECS_SERVICE_NAME \
+            --region $AWS_REGION
+          echo "✅ Deployment completed successfully!"
