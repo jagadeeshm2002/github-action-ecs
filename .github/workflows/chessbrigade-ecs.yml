@@ -1,0 +1,171 @@
+name: Deploy Chess Backend to ECS (Dev)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Git branch to deploy"
+        required: false
+        default: "main"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.branch || github.ref }}
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID_GITHUB }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY_GITHUB }}
+          aws-region: ap-south-1
+
+      - name: Retrieve all AWS Secrets into ENV
+        run: |
+          secret_names=$(aws secretsmanager list-secrets --query 'SecretList[].Name' --output text)
+          for name in $secret_names; do
+            value=$(aws secretsmanager get-secret-value \
+              --secret-id "$name" \
+              --query SecretString \
+              --output text)
+            # Export to ENV
+            echo "${name}=${value}" >> $GITHUB_ENV
+          done
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Create ECR repository if not exists
+        run: |
+          aws ecr describe-repositories \
+            --repository-names chessbrigade-dev \
+            --region ap-south-1 || \
+          aws ecr create-repository \
+            --repository-name chessbrigade-dev \
+            --region ap-south-1
+
+      - name: Build, tag, and push Docker image
+        id: build-image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          IMAGE_TAG=${{ github.sha }}
+          docker build -t $ECR_REGISTRY/chessbrigade-dev:$IMAGE_TAG .
+          docker tag $ECR_REGISTRY/chessbrigade-dev:$IMAGE_TAG $ECR_REGISTRY/chessbrigade-dev:latest
+          docker push $ECR_REGISTRY/chessbrigade-dev:$IMAGE_TAG
+          docker push $ECR_REGISTRY/chessbrigade-dev:latest
+          echo "image=$ECR_REGISTRY/chessbrigade-dev:$IMAGE_TAG" >> $GITHUB_OUTPUT
+
+      - name: Get current ECS task definition
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition chessbrigade-dev-api \
+            --query taskDefinition > current-task-definition.json
+
+      - name: Create new task definition with updated image (no env vars)
+        run: |
+          jq --arg IMAGE "${{ steps.build-image.outputs.image }}" \
+             --arg JWT_SECRET "$JWT_SECRET" \
+             --arg DB_USER "$DB_USER" \
+             --arg DB_PASSWORD "$DB_PASSWORD" \
+             --arg DB_NAME "$DB_NAME" \
+             --arg DB_PORT "$DB_PORT" \
+             --arg DB_HOST "$DB_HOST" \
+             --arg BACKEND_URL "$BACKEND_URL" \
+             --arg RAZORPAY_KEY_ID "$RAZORPAY_KEY_ID" \
+             --arg RAZORPAY_KEY_SECRET "$RAZORPAY_KEY_SECRET" \
+             --arg RAZORPAY_MID "$RAZORPAY_MID" \
+             --arg RAZORPAY_WEBHOOK_SECRET "$RAZORPAY_WEBHOOK_SECRET" \
+             --arg AWS_BUCKET_NAME "$BUCKET_NAME" \
+             --arg AWS_ACCESS_REGION "$ACCESS_REGION" \
+             --arg AWS_ACCESS_KEY_ID "$ACCESS_KEY_ID" \
+             --arg AWS_SECRET_ACCESS_KEY "$SECRET_ACCESS_KEY" \
+             --arg MSG91_AUTH_KEY "$MSG91_AUTH_KEY" \
+             --arg MSG91_SENDER_ID "$MSG91_SENDER_ID" \
+             --arg OTP_TEMPLATE_ID "$OTP_TEMPLATE_ID" \
+             --arg TOURNAMENT_WITHDRAWAL_TEMPLATE_ID "$TOURNAMENT_WITHDRAWAL_TEMPLATE_ID" \
+             --arg PAYMENT_CONFIRMATION_TEMPLATE_ID "$PAYMENT_CONFIRMATION_TEMPLATE_ID" \
+             --arg TOURNAMENT_REGISTRATION_TEMPLATE_ID "$TOURNAMENT_REGISTRATION_TEMPLATE_ID" \
+             --arg PAIRING_NOTIFICATION_TEMPLATE_ID "$PAIRING_NOTIFICATION_TEMPLATE_ID" \
+             --arg EMAIL_PORT "$EMAIL_PORT" \
+             --arg EMAIL_SECURE "$EMAIL_SECURE" \
+             --arg EMAIL_USER "$EMAIL_USER" \
+             --arg EMAIL_PASS "$EMAIL_PASS" \
+             --arg EMAIL_FROM "$EMAIL_FROM" \
+             --arg EMAIL "$EMAIL" \
+             --arg EMAIL_REGISTER "$EMAIL_REGISTER" \
+             --arg RAZORPAY_ACCOUNT_NUMBER "$RAZORPAY_ACCOUNT_NUMBER" \
+          '. | .containerDefinitions[0].image = $IMAGE 
+             | .cpu = "256"
+             | .memory = "512"
+             | .requiresCompatibilities = ["FARGATE"]
+             | .networkMode = "awsvpc"
+             | .containerDefinitions[0].environment = [
+                 {"name":"JWT_SECRET","value":$JWT_SECRET},
+                 {"name":"DB_USER","value":$DB_USER},
+                 {"name":"DB_PASSWORD","value":$DB_PASSWORD},
+                 {"name":"DB_NAME","value":$DB_NAME},
+                 {"name":"DB_PORT","value":$DB_PORT},
+                 {"name":"DB_HOST","value":$DB_HOST},
+                 {"name":"BACKEND_URL","value":$BACKEND_URL},
+                 {"name":"RAZORPAY_KEY_ID","value":$RAZORPAY_KEY_ID},
+                 {"name":"RAZORPAY_KEY_SECRET","value":$RAZORPAY_KEY_SECRET},
+                 {"name":"RAZORPAY_MID","value":$RAZORPAY_MID},
+                 {"name":"RAZORPAY_WEBHOOK_SECRET","value":$RAZORPAY_WEBHOOK_SECRET},
+                 {"name":"AWS_BUCKET_NAME","value":$AWS_BUCKET_NAME},
+                 {"name":"AWS_ACCESS_REGION","value":$AWS_ACCESS_REGION},
+                 {"name":"AWS_ACCESS_KEY_ID","value":$AWS_ACCESS_KEY_ID},
+                 {"name":"AWS_SECRET_ACCESS_KEY","value":$AWS_SECRET_ACCESS_KEY},
+                 {"name":"MSG91_AUTH_KEY","value":$MSG91_AUTH_KEY},
+                 {"name":"MSG91_SENDER_ID","value":$MSG91_SENDER_ID},
+                 {"name":"OTP_TEMPLATE_ID","value":$OTP_TEMPLATE_ID},
+                 {"name":"TOURNAMENT_WITHDRAWAL_TEMPLATE_ID","value":$TOURNAMENT_WITHDRAWAL_TEMPLATE_ID},
+                 {"name":"PAYMENT_CONFIRMATION_TEMPLATE_ID","value":$PAYMENT_CONFIRMATION_TEMPLATE_ID},
+                 {"name":"TOURNAMENT_REGISTRATION_TEMPLATE_ID","value":$TOURNAMENT_REGISTRATION_TEMPLATE_ID},
+                 {"name":"PAIRING_NOTIFICATION_TEMPLATE_ID","value":$PAIRING_NOTIFICATION_TEMPLATE_ID},
+                 {"name":"EMAIL_PORT","value":$EMAIL_PORT},
+                 {"name":"EMAIL_SECURE","value":$EMAIL_SECURE},
+                 {"name":"EMAIL_USER","value":$EMAIL_USER},
+                 {"name":"EMAIL_PASS","value":$EMAIL_PASS},
+                 {"name":"EMAIL_FROM","value":$EMAIL_FROM},
+                 {"name":"EMAIL","value":$EMAIL},
+                 {"name":"EMAIL_REGISTER","value":$EMAIL_REGISTER},
+                 {"name":"RAZORPAY_ACCOUNT_NUMBER","value":$RAZORPAY_ACCOUNT_NUMBER}
+               ]
+             | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' \
+          current-task-definition.json > new-task-definition.json
+
+      - name: Register new ECS task definition
+        id: register-task-def
+        run: |
+          NEW_TASK_DEF_ARN=$(aws ecs register-task-definition \
+            --region ap-south-1 \
+            --cli-input-json file://new-task-definition.json \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+          echo "task-definition-arn=$NEW_TASK_DEF_ARN" >> $GITHUB_OUTPUT
+
+      - name: Update ECS service to use new task definition
+        run: |
+          aws ecs update-service \
+            --cluster chessbrigade-dev-cluster \
+            --service chessbrigade-dev-api-service \
+            --task-definition ${{ steps.register-task-def.outputs.task-definition-arn }} \
+            --region ap-south-1
+
+      - name: Wait for ECS service to stabilize
+        run: |
+          aws ecs wait services-stable \
+            --cluster chessbrigade-dev-cluster \
+            --services chessbrigade-dev-api-service \
+            --region ap-south-1
+          echo "✅ Deployment completed successfully!"

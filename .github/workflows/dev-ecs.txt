@@ -57,7 +57,7 @@ jobs:
       - name: Get current ECS task definition
         run: |
           aws ecs describe-task-definition \
-            --task-definition chess-backend-dev-api:1 \
+            --task-definition chessbrigade-dev-api:1 \
             --query taskDefinition > current-task-definition.json
 
       - name: Create new task definition with updated image (no env vars)
